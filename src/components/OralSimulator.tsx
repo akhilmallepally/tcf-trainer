@@ -453,12 +453,20 @@ export function OralSimulator() {
           recentTopics: recentTopicsRef.current,
         }),
       });
-      const data = (await res.json()) as { prompt?: OralPrompt; error?: string };
+      const data = (await res.json()) as {
+        prompt?: OralPrompt;
+        theme?: string;
+        error?: string;
+      };
       if (!res.ok || !data.prompt) {
         throw new Error(data.error || "Impossible de créer la session orale.");
       }
 
-      recentTopicsRef.current = [data.prompt.title, ...recentTopicsRef.current].slice(0, 10);
+      recentTopicsRef.current = [
+        ...(data.theme ? [data.theme] : []),
+        data.prompt.title,
+        ...recentTopicsRef.current,
+      ].slice(0, 12);
       setPrompt(data.prompt);
 
       if (data.prompt.prepSeconds > 0) {

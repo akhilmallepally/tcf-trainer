@@ -73,7 +73,8 @@ export const TCF_EVALUATION_SCHEMA: Schema = {
     },
     c1_model_rewrite: {
       type: Type.STRING,
-      description: "A realistic C1-level rewrite (14-16/20) of the student's exact ideas",
+      description:
+        "A realistic C1-level rewrite (14-16/20) of the student's exact ideas, strictly respecting any target word count window and flawless French spelling/elisions",
     },
   },
   required: [
@@ -104,7 +105,7 @@ Criteria (5 points each, summing to 20):
 In grammar_errors, extract every real grammatical, lexical, spelling, or register error from the student's actual text/transcript (or an empty array if spotless).
 In c1_connectors_used, list the French discourse connectors the student actually used well.
 In missing_c1_opportunities, give 3-5 concrete missed opportunities quoting where the student used basic phrasing (e.g., "mais", "parce que", "il faut") and suggesting the exact C1 upgrade.
-In c1_model_rewrite, rewrite the student's EXACT submission (preserving their arguments and meaning) elevated to authentic C1 (15/20) French.`;
+In c1_model_rewrite, rewrite the student's EXACT submission (preserving their arguments and meaning) elevated to authentic C1 (15/20) French. Demonstrate genuine C1 structures (subjonctif, conditionnel, gérondif) and C1 connectors. Before returning JSON, carefully verify exact word count against any required target range and double-check French spelling, accents, agreements, and elisions (never produce broken elisions like "Je t' prie" — write "Je vous prie" or "Je te prie").`;
 
 export function normalizeEvaluation(raw: TcfEvaluation): TcfEvaluation {
   const clampedScore = Math.max(0, Math.min(20, Math.round(Number(raw.score_out_of_20) * 10) / 10));

@@ -2,6 +2,7 @@
 
 import { AlertCircle, Check, CheckCircle2, Copy, Sparkles, Wrench } from "lucide-react";
 import { useState } from "react";
+import { countFrenchWords } from "@/lib/tcf-rubric";
 import { CefrLevel, TcfEvaluation } from "@/lib/types";
 
 interface EvaluationCardProps {
@@ -28,6 +29,7 @@ const CRITERIA_LABELS = [
 export function EvaluationCard({ evaluation, title }: EvaluationCardProps) {
   const [copied, setCopied] = useState(false);
   const reachedC1 = evaluation.score_out_of_20 >= 14;
+  const rewriteWordCount = countFrenchWords(evaluation.c1_model_rewrite);
 
   const handleCopyRewrite = async () => {
     try {
@@ -206,11 +208,16 @@ export function EvaluationCard({ evaluation, title }: EvaluationCardProps) {
 
       {/* C1 Model Rewrite */}
       <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/5 p-4 dark:bg-indigo-500/10">
-        <div className="mb-2 flex items-center justify-between">
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-indigo-700 dark:text-indigo-300">
-            <Sparkles className="h-4 w-4" />
-            Réécriture modèle C1 (de votre copie)
-          </h3>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold text-indigo-700 dark:text-indigo-300">
+              <Sparkles className="h-4 w-4" />
+              Réécriture modèle C1 (de votre copie)
+            </h3>
+            <span className="rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 dark:text-indigo-200">
+              {rewriteWordCount} mots
+            </span>
+          </div>
           <button
             type="button"
             onClick={handleCopyRewrite}

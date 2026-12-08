@@ -96,6 +96,36 @@ export function EcritSimulator() {
   const isWithinWindow =
     wordCount >= activeConfig.minWords && wordCount <= activeConfig.maxWords;
 
+  const activeMin = activeConfig.manualSubmitMinWords;
+  const activeRemaining = Math.max(0, activeMin - wordCount);
+  let manualSubmitInfo: { blocked: boolean; hint: string | null } = {
+    blocked: false,
+    hint: null,
+  };
+  if (activeRemaining > 0) {
+    manualSubmitInfo = {
+      blocked: true,
+      hint: `Minimum ${activeMin} mots requis pour soumettre (encore ${activeRemaining} ${
+        activeRemaining === 1 ? "mot" : "mots"
+      })`,
+    };
+  } else if (mode === "full_exam" && prompts.length > 1) {
+    for (const p of prompts) {
+      const cfg = ECRIT_TASK_CONFIGS[p.task];
+      const wc = countFrenchWords(drafts[p.task] || "");
+      const rem = Math.max(0, cfg.manualSubmitMinWords - wc);
+      if (rem > 0) {
+        manualSubmitInfo = {
+          blocked: true,
+          hint: `Minimum ${cfg.manualSubmitMinWords} mots requis pour ${cfg.shortLabel} (encore ${rem} ${
+            rem === 1 ? "mot" : "mots"
+          })`,
+        };
+        break;
+      }
+    }
+  }
+
   const submitEvaluation = useCallback(
     async (triggeredByTimer = false) => {
       const currentPrompts = promptsRef.current;
@@ -217,15 +247,20 @@ export function EcritSimulator() {
           recentTopics: recentTopicsRef.current,
         }),
       });
-      const data = (await res.json()) as { prompts?: EcritPrompt[]; error?: string };
+      const data = (await res.json()) as {
+        prompts?: EcritPrompt[];
+        themes?: string[];
+        error?: string;
+      };
       if (!res.ok || !data.prompts || data.prompts.length === 0) {
         throw new Error(data.error || "Erreur lors de la génération du sujet.");
       }
 
       recentTopicsRef.current = [
+        ...(data.themes || []),
         ...data.prompts.map((p) => p.title),
         ...recentTopicsRef.current,
-      ].slice(0, 10);
+      ].slice(0, 12);
 
       setPrompts(data.prompts);
       setActiveTask(data.prompts[0].task);
@@ -509,8 +544,8 @@ export function EcritSimulator() {
               <button
                 type="button"
                 onClick={() => submitEvaluation(false)}
-                disabled={isEvaluating}
-                className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-500 disabled:opacity-60"
+                disabled={isEvaluating || manualSubmitInfo.blocked}
+                className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isEvaluating ? (
                   <>
@@ -525,6 +560,12 @@ export function EcritSimulator() {
                 )}
               </button>
             </div>
+
+            {manualSubmitInfo.blocked && manualSubmitInfo.hint && (
+              <p className="mt-1.5 text-right text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                {manualSubmitInfo.hint}
+              </p>
+            )}
 
             {/* Guided Practice Mode: C1 Coach Hint button + compact drawer */}
             {simulationMode === "guided" && (

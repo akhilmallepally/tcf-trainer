@@ -6,6 +6,9 @@ export interface EcritTaskConfig {
   shortLabel: string;
   minWords: number;
   maxWords: number;
+  manualSubmitMinWords: number;
+  c1RewriteMinWords: number;
+  c1RewriteMaxWords: number;
   durationSeconds: number;
   description: string;
 }
@@ -17,6 +20,9 @@ export const ECRIT_TASK_CONFIGS: Record<EcritTaskId, EcritTaskConfig> = {
     shortLabel: "Tâche 1",
     minWords: 60,
     maxWords: 120,
+    manualSubmitMinWords: 60,
+    c1RewriteMinWords: 100,
+    c1RewriteMaxWords: 115,
     durationSeconds: 12 * 60,
     description: "Rédiger un message informel ou semi-formel clair, structuré et adapté au destinataire.",
   },
@@ -26,6 +32,9 @@ export const ECRIT_TASK_CONFIGS: Record<EcritTaskId, EcritTaskConfig> = {
     shortLabel: "Tâche 2",
     minWords: 120,
     maxWords: 150,
+    manualSubmitMinWords: 120,
+    c1RewriteMinWords: 135,
+    c1RewriteMaxWords: 148,
     durationSeconds: 18 * 60,
     description: "Raconter une expérience et justifier un avis avec des connecteurs logiques précis.",
   },
@@ -35,6 +44,9 @@ export const ECRIT_TASK_CONFIGS: Record<EcritTaskId, EcritTaskConfig> = {
     shortLabel: "Tâche 3",
     minWords: 120,
     maxWords: 180,
+    manualSubmitMinWords: 150,
+    c1RewriteMinWords: 165,
+    c1RewriteMaxWords: 178,
     durationSeconds: 30 * 60,
     description: "Comparer deux points de vue opposés puis défendre une position nuancée de niveau C1.",
   },
