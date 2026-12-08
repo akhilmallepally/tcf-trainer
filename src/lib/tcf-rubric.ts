@@ -101,6 +101,51 @@ export const TACHE3_STRUCTURE_STEPS = [
   },
 ] as const;
 
+export const ORAL_C1_STARTERS: Record<OralTaskId, Array<[string, string]>> = {
+  tache1: [
+    [
+      "À vrai dire, si je devais résumer mon parcours, je dirais que...",
+      "En ce qui me concerne, ce qui m'attire particulièrement dans ce domaine, c'est...",
+    ],
+    [
+      "Pour tout vous dire, c'est une expérience qui m'a beaucoup apporté sur le plan...",
+      "D'ailleurs, à moyen terme, j'envisage également de...",
+    ],
+    [
+      "Tout bien considéré, je dirais que mon quotidien s'articule principalement autour de...",
+      "C'est précisément la raison pour laquelle je consacre du temps à...",
+    ],
+  ],
+  tache2: [
+    [
+      "Je comprends tout à fait votre préoccupation ; néanmoins, il convient de préciser que...",
+      "Dans la mesure où cette solution offre des garanties concrètes, ne pensez-vous pas que...",
+    ],
+    [
+      "À vrai dire, votre réserve est légitime, mais force est de constater que...",
+      "Afin de lever toute ambiguïté, permettez-moi de vous proposer un compromis...",
+    ],
+    [
+      "Bien que cette option puisse sembler contraignante de prime abord, elle présente l'avantage de...",
+      "Dès lors, nous aurions tout intérêt à envisager...",
+    ],
+  ],
+  tache3: [
+    [
+      "À vrai dire, la question est nuancée...",
+      "Il convient également de souligner que...",
+    ],
+    [
+      "Force est de constater que ce phénomène suscite des avis partagés, dans la mesure où...",
+      "En revanche, on ne saurait négliger les limites liées à...",
+    ],
+    [
+      "Bien que cet argument soit souvent avancé, il me semble essentiel de prendre du recul...",
+      "Dès lors, la véritable problématique réside plutôt dans...",
+    ],
+  ],
+};
+
 /**
  * Counts words using French tokenization rules (apostrophe contractions like l'homme = 1 or 2?
  * In official TCF, whitespace-separated tokens or apostrophe-split words vary slightly;
@@ -114,6 +159,18 @@ export function countFrenchWords(text: string): number {
     .split(/\s+/)
     .map((token) => token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
     .filter((token) => token.length > 0).length;
+}
+
+/**
+ * Counts non-empty sentences separated by terminal punctuation.
+ */
+export function countFrenchSentences(text: string): number {
+  const cleaned = text.trim();
+  if (!cleaned) return 0;
+  return cleaned
+    .split(/[.!?…]+/)
+    .map((segment) => segment.trim())
+    .filter((segment) => countFrenchWords(segment) > 0).length;
 }
 
 /**

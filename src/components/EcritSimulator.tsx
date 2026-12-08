@@ -4,11 +4,14 @@ import {
   AlertTriangle,
   Clock,
   FileText,
+  Lightbulb,
   Loader2,
   Play,
   RefreshCw,
   Send,
   Sparkles,
+  Wrench,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { saveEvaluationToVault } from "@/lib/storage";
@@ -18,8 +21,16 @@ import {
   formatSeconds,
   FULL_EXAM_DURATION_SECONDS,
 } from "@/lib/tcf-rubric";
-import { EcritMode, EcritPrompt, EcritTaskId, TcfEvaluation } from "@/lib/types";
+import {
+  CoachHint,
+  EcritMode,
+  EcritPrompt,
+  EcritTaskId,
+  SimulationMode,
+  TcfEvaluation,
+} from "@/lib/types";
 import { EvaluationCard } from "./EvaluationCard";
+import { ModeToggle } from "./ModeToggle";
 
 const MODE_OPTIONS: Array<{ id: EcritMode; label: string; meta: string }> = [
   { id: "tache1", label: "Tâche 1", meta: "60–120 mots • 12m" },
@@ -37,6 +48,7 @@ const EMPTY_DRAFTS: DraftMap = {
 };
 
 export function EcritSimulator() {
+  const [simulationMode, setSimulationMode] = useState<SimulationMode>("exam");
   const [mode, setMode] = useState<EcritMode>("tache1");
   const [prompts, setPrompts] = useState<EcritPrompt[]>([]);
   const [activeTask, setActiveTask] = useState<EcritTaskId>("tache1");
@@ -48,8 +60,13 @@ export function EcritSimulator() {
 
   const [timerRunning, setTimerRunning] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState<number>(ECRIT_TASK_CONFIGS.tache1.durationSeconds);
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [evaluation, setEvaluation] = useState<TcfEvaluation | null>(null);
   const [autoSubmittedNotice, setAutoSubmittedNotice] = useState(false);
+
+  const [coachHint, setCoachHint] = useState<CoachHint | null>(null);
+  const [isFetchingHint, setIsFetchingHint] = useState(false);
+  const [hintError, setHintError] = useState<string | null>(null);
 
   const recentTopicsRef = useRef<string[]>([]);
   const draftsRef = useRef<DraftMap>(EMPTY_DRAFTS);
@@ -139,9 +156,16 @@ export function EcritSimulator() {
     [mode]
   );
 
-  // Strict countdown timer that auto-submits at 00:00
+  // Strict countdown timer (Exam Mode) vs passive elapsed timer (Guided Practice Mode)
   useEffect(() => {
     if (!timerRunning) return;
+    if (simulationMode === "guided") {
+      const interval = setInterval(() => {
+        setElapsedSeconds((prev) => prev + 1);
+      }, 1000);
+      return () => clearInterval(interval);
+    }
+
     const interval = setInterval(() => {
       setSecondsLeft((prev) => {
         if (prev <= 1) {
@@ -154,7 +178,7 @@ export function EcritSimulator() {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [timerRunning, submitEvaluation]);
+  }, [timerRunning, simulationMode, submitEvaluation]);
 
   const handleSelectMode = (nextMode: EcritMode) => {
     setMode(nextMode);
@@ -162,8 +186,11 @@ export function EcritSimulator() {
     setDrafts(EMPTY_DRAFTS);
     setEvaluation(null);
     setErrorMsg(null);
+    setCoachHint(null);
+    setHintError(null);
     setTimerRunning(false);
     setAutoSubmittedNotice(false);
+    setElapsedSeconds(0);
     setActiveTask(nextMode === "full_exam" ? "tache1" : nextMode);
     setSecondsLeft(
       nextMode === "full_exam"
@@ -177,6 +204,8 @@ export function EcritSimulator() {
     setErrorMsg(null);
     setEvaluation(null);
     setAutoSubmittedNotice(false);
+    setCoachHint(null);
+    setHintError(null);
     setDrafts(EMPTY_DRAFTS);
 
     try {
@@ -200,6 +229,7 @@ export function EcritSimulator() {
 
       setPrompts(data.prompts);
       setActiveTask(data.prompts[0].task);
+      setElapsedSeconds(0);
       setSecondsLeft(
         mode === "full_exam"
           ? FULL_EXAM_DURATION_SECONDS
@@ -213,8 +243,36 @@ export function EcritSimulator() {
     }
   };
 
+  const handleFetchCoachHint = async () => {
+    if (!currentPrompt || isFetchingHint || simulationMode !== "guided") return;
+    setIsFetchingHint(true);
+    setHintError(null);
+
+    try {
+      const res = await fetch("/api/coach-hint", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: currentPrompt,
+          draftText: currentDraft,
+        }),
+      });
+      const data = (await res.json()) as { hint?: CoachHint; error?: string };
+      if (!res.ok || !data.hint) {
+        throw new Error(data.error || "Impossible de récupérer un conseil C1.");
+      }
+      setCoachHint(data.hint);
+    } catch (err) {
+      setHintError(err instanceof Error ? err.message : "Erreur lors du chargement du conseil.");
+    } finally {
+      setIsFetchingHint(false);
+    }
+  };
+
   return (
     <section className="space-y-4">
+      <ModeToggle mode={simulationMode} onChange={setSimulationMode} />
+
       {/* Mode Selector */}
       <div className="grid grid-cols-2 gap-2">
         {MODE_OPTIONS.map((opt) => {
@@ -263,18 +321,27 @@ export function EcritSimulator() {
           )}
         </button>
 
-        {prompts.length > 0 && (
-          <div
-            className={`flex items-center gap-1.5 rounded-2xl border px-3.5 py-3 font-mono text-sm font-bold ${
-              secondsLeft <= 60
-                ? "border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-400 animate-pulse"
-                : "border-slate-200 bg-white text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
-            }`}
-          >
-            <Clock className="h-4 w-4" />
-            {formatSeconds(secondsLeft)}
-          </div>
-        )}
+        {prompts.length > 0 &&
+          (simulationMode === "exam" ? (
+            <div
+              className={`flex items-center gap-1.5 rounded-2xl border px-3.5 py-3 font-mono text-sm font-bold ${
+                secondsLeft <= 60
+                  ? "border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-400 animate-pulse"
+                  : "border-slate-200 bg-white text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+              }`}
+            >
+              <Clock className="h-4 w-4" />
+              {formatSeconds(secondsLeft)}
+            </div>
+          ) : (
+            <div
+              title="Chronomètre libre (sans soumission automatique)"
+              className="flex items-center gap-1.5 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-3 font-mono text-sm font-bold text-amber-800 dark:text-amber-300"
+            >
+              <Clock className="h-4 w-4" />
+              <span>{formatSeconds(elapsedSeconds)}</span>
+            </div>
+          ))}
       </div>
 
       {errorMsg && (
@@ -317,7 +384,11 @@ export function EcritSimulator() {
                   <button
                     key={p.task}
                     type="button"
-                    onClick={() => setActiveTask(p.task)}
+                    onClick={() => {
+                      setActiveTask(p.task);
+                      setCoachHint(null);
+                      setHintError(null);
+                    }}
                     className={`rounded-xl border px-2.5 py-2 text-center transition ${
                       isSelected
                         ? "border-indigo-500 bg-indigo-500/10 dark:border-indigo-400"
@@ -416,7 +487,11 @@ export function EcritSimulator() {
               {mode === "full_exam" && activeTask !== "tache3" ? (
                 <button
                   type="button"
-                  onClick={() => setActiveTask(activeTask === "tache1" ? "tache2" : "tache3")}
+                  onClick={() => {
+                    setActiveTask(activeTask === "tache1" ? "tache2" : "tache3");
+                    setCoachHint(null);
+                    setHintError(null);
+                  }}
                   className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Tâche suivante →
@@ -450,6 +525,94 @@ export function EcritSimulator() {
                 )}
               </button>
             </div>
+
+            {/* Guided Practice Mode: C1 Coach Hint button + compact drawer */}
+            {simulationMode === "guided" && (
+              <div className="mt-3 space-y-2.5 border-t border-slate-200/80 pt-3 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={handleFetchCoachHint}
+                    disabled={isFetchingHint || isEvaluating}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-800 transition hover:bg-amber-500/25 disabled:opacity-60 dark:text-amber-200"
+                  >
+                    {isFetchingHint ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Analyse C1...
+                      </>
+                    ) : (
+                      <span>💡 C1 Coach Hint</span>
+                    )}
+                  </button>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Coaching en direct
+                  </span>
+                </div>
+
+                {hintError && (
+                  <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-700 dark:text-rose-300">
+                    {hintError}
+                  </div>
+                )}
+
+                {coachHint && (
+                  <div className="space-y-2.5 rounded-xl border border-amber-500/35 bg-amber-500/5 p-3 text-xs dark:bg-amber-500/10">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
+                        <Lightbulb className="h-3.5 w-3.5" />
+                        Coach C1
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCoachHint(null)}
+                        aria-label="Fermer le conseil"
+                        className="rounded-md p-0.5 text-slate-500 hover:bg-slate-200/60 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Next Step Idea
+                      </div>
+                      <p className="mt-0.5 leading-relaxed text-slate-800 dark:text-slate-100">
+                        {coachHint.next_step_idea}
+                      </p>
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        3 Tailored C1 Phrases
+                      </div>
+                      <ul className="mt-1 space-y-1">
+                        {coachHint.tailored_c1_phrases.map((phrase, idx) => (
+                          <li
+                            key={idx}
+                            className="rounded-lg border border-amber-500/20 bg-white/80 px-2.5 py-1.5 font-medium text-slate-800 dark:bg-slate-950/60 dark:text-slate-200"
+                          >
+                            {phrase}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    {coachHint.live_quick_fix && (
+                      <div className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 p-2.5">
+                        <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                          <Wrench className="h-3 w-3" />
+                          Live Quick-Fix
+                        </div>
+                        <p className="mt-0.5 leading-relaxed text-slate-800 dark:text-slate-100">
+                          {coachHint.live_quick_fix}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

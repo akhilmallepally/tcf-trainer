@@ -1,21 +1,36 @@
 import { Schema, Type } from "@google/genai";
 import { NextResponse } from "next/server";
 import { extractApiError, getGeminiClient } from "@/lib/gemini";
-import { OralPrompt, OralTaskId, OralTurnMessage } from "@/lib/types";
+import { OralPrompt, OralTaskId, OralTurnMessage, SimulationMode } from "@/lib/types";
+
+const BASE_TURN_PROPERTIES = {
+  examinerReply: {
+    type: Type.STRING,
+    description: "Concise natural spoken French response (1-3 sentences max)",
+  },
+  topicPivot: {
+    type: Type.BOOLEAN,
+    description: "True when switching to a brand-new interview topic in Tâche 1",
+  },
+};
 
 const TURN_SCHEMA: Schema = {
   type: Type.OBJECT,
+  properties: BASE_TURN_PROPERTIES,
+  required: ["examinerReply", "topicPivot"],
+};
+
+const GUIDED_TURN_SCHEMA: Schema = {
+  type: Type.OBJECT,
   properties: {
-    examinerReply: {
+    ...BASE_TURN_PROPERTIES,
+    coach_upgrade: {
       type: Type.STRING,
-      description: "Concise natural spoken French response (1-3 sentences max)",
-    },
-    topicPivot: {
-      type: Type.BOOLEAN,
-      description: "True when switching to a brand-new interview topic in Tâche 1",
+      description:
+        "1-line C1 phrasing upgrade showing how a C1 speaker would phrase the candidate's last point more naturally or idiomatically (e.g., \"You said: 'je suis pas d'accord' → C1 upgrade: 'Je partage difficilement ce point de vue'\").",
     },
   },
-  required: ["examinerReply", "topicPivot"],
+  required: ["examinerReply", "topicPivot", "coach_upgrade"],
 };
 
 export async function POST(request: Request) {
@@ -27,7 +42,10 @@ export async function POST(request: Request) {
       studentMessage: string;
       elapsedSeconds: number;
       forceTopicPivot?: boolean;
+      mode?: SimulationMode;
     };
+
+    const isGuided = body.mode === "guided";
 
     const { ai, model } = getGeminiClient();
 
@@ -57,9 +75,13 @@ Push back realistically against the candidate's arguments with concrete objectio
 Acknowledge the candidate's point concisely and pose one probing C1 counter-argument or invitation to continue/nuance (1–2 sentences, max 40 words).`;
     }
 
+    const coachInstruction = isGuided
+      ? `\n\nIn addition, provide coach_upgrade: a single concise 1-line tip showing how a C1 speaker would rephrase the candidate's last spoken point more naturally, idiomatically, or with a stronger C1 connector/grammar (format: "You said: '<short quote>' → C1 upgrade: '<natural C1 phrasing>'"). Keep it to 1 line.`
+      : "";
+
     const response = await ai.models.generateContent({
       model,
-      contents: `${roleDirective}
+      contents: `${roleDirective}${coachInstruction}
 
 Elapsed time: ${body.elapsedSeconds}s
 Conversation so far:
@@ -68,18 +90,22 @@ Candidat (just said): ${body.studentMessage}`,
       config: {
         temperature: 0.75,
         responseMimeType: "application/json",
-        responseSchema: TURN_SCHEMA,
+        responseSchema: isGuided ? GUIDED_TURN_SCHEMA : TURN_SCHEMA,
       },
     });
 
     const parsed = JSON.parse(response.text || "{}") as {
       examinerReply: string;
       topicPivot: boolean;
+      coach_upgrade?: string;
     };
 
     return NextResponse.json({
       examinerReply: parsed.examinerReply || "Très bien, pouvez-vous préciser votre pensée ?",
       topicPivot: Boolean(parsed.topicPivot || body.forceTopicPivot),
+      ...(isGuided && parsed.coach_upgrade?.trim()
+        ? { coach_upgrade: parsed.coach_upgrade.trim() }
+        : {}),
     });
   } catch (error) {
     const { message, status } = extractApiError(error);

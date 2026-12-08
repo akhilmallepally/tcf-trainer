@@ -1,5 +1,7 @@
 export type MainTab = "ecrit" | "oral" | "vault" | "progress";
 
+export type SimulationMode = "exam" | "guided";
+
 export type EcritTaskId = "tache1" | "tache2" | "tache3";
 export type EcritMode = EcritTaskId | "full_exam";
 export type OralTaskId = "tache1" | "tache2" | "tache3";
@@ -70,6 +72,13 @@ export interface OralTurnMessage {
   text: string;
   timestampSeconds: number;
   topicPivot?: boolean;
+  coachUpgrade?: string;
+}
+
+export interface CoachHint {
+  next_step_idea: string;
+  tailored_c1_phrases: string[];
+  live_quick_fix: string | null;
 }
 
 export interface SavedAttempt {

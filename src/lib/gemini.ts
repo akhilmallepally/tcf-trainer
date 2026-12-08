@@ -16,7 +16,7 @@ export function getGeminiClient(): { ai: GoogleGenAI; model: string } {
       "GEMINI_API_KEY manquante ou non configurée dans .env.local. Ajoutez votre clé API Google Gemini puis redémarrez le serveur."
     );
   }
-  const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+  const model = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
   return { ai: new GoogleGenAI({ apiKey }), model };
 }
 

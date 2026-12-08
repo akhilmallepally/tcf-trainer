@@ -5,25 +5,36 @@ import {
   CheckSquare,
   Clock,
   Keyboard,
+  Lightbulb,
   Loader2,
   Mic,
   MicOff,
   Play,
   RefreshCw,
   Send,
+  Sparkles,
   Square,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { saveEvaluationToVault } from "@/lib/storage";
 import {
   formatSeconds,
+  ORAL_C1_STARTERS,
   ORAL_TASK_CONFIGS,
   TACHE3_STRUCTURE_STEPS,
 } from "@/lib/tcf-rubric";
-import { OralPrompt, OralTaskId, OralTurnMessage, TcfEvaluation } from "@/lib/types";
+import {
+  OralPrompt,
+  OralTaskId,
+  OralTurnMessage,
+  SimulationMode,
+  TcfEvaluation,
+} from "@/lib/types";
 import { EvaluationCard } from "./EvaluationCard";
+import { ModeToggle } from "./ModeToggle";
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -61,16 +72,19 @@ type OralPhase = "idle" | "prep" | "speaking" | "evaluated";
 const TASK_LIST: OralTaskId[] = ["tache1", "tache2", "tache3"];
 
 export function OralSimulator() {
+  const [simulationMode, setSimulationMode] = useState<SimulationMode>("exam");
   const [selectedTask, setSelectedTask] = useState<OralTaskId>("tache1");
   const [prompt, setPrompt] = useState<OralPrompt | null>(null);
   const [phase, setPhase] = useState<OralPhase>("idle");
 
   const [prepLeft, setPrepLeft] = useState(0);
   const [speakLeft, setSpeakLeft] = useState(ORAL_TASK_CONFIGS.tache1.speakSeconds);
+  const [guidedSpeakElapsed, setGuidedSpeakElapsed] = useState(0);
   const [prepNotes, setPrepNotes] = useState("");
 
   const [transcript, setTranscript] = useState<OralTurnMessage[]>([]);
   const [checkedSteps, setCheckedSteps] = useState<Record<string, boolean>>({});
+  const [starterIndex, setStarterIndex] = useState<number | null>(null);
 
   const [isLoadingPrompt, setIsLoadingPrompt] = useState(false);
   const [isExaminerThinking, setIsExaminerThinking] = useState(false);
@@ -107,6 +121,8 @@ export function OralSimulator() {
   const transcriptRef = useRef<OralTurnMessage[]>([]);
   const promptRef = useRef<OralPrompt | null>(null);
   const speakLeftRef = useRef(0);
+  const guidedSpeakElapsedRef = useRef(0);
+  const simulationModeRef = useRef<SimulationMode>("exam");
   const draftSpeechRef = useRef("");
   const evaluatingRef = useRef(false);
 
@@ -121,6 +137,14 @@ export function OralSimulator() {
   useEffect(() => {
     speakLeftRef.current = speakLeft;
   }, [speakLeft]);
+
+  useEffect(() => {
+    guidedSpeakElapsedRef.current = guidedSpeakElapsed;
+  }, [guidedSpeakElapsed]);
+
+  useEffect(() => {
+    simulationModeRef.current = simulationMode;
+  }, [simulationMode]);
 
   useEffect(() => {
     draftSpeechRef.current = draftSpeech;
@@ -272,7 +296,10 @@ export function OralSimulator() {
     setErrorMsg(null);
 
     const cfg = ORAL_TASK_CONFIGS[activePrompt.task];
-    const elapsed = Math.max(0, cfg.speakSeconds - speakLeftRef.current);
+    const elapsed =
+      simulationModeRef.current === "guided"
+        ? guidedSpeakElapsedRef.current
+        : Math.max(0, cfg.speakSeconds - speakLeftRef.current);
 
     let finalTranscript = [...transcriptRef.current];
     const leftoverSpeech = draftSpeechRef.current.trim();
@@ -332,6 +359,8 @@ export function OralSimulator() {
     (activePrompt: OralPrompt) => {
       setPhase("speaking");
       setSpeakLeft(activePrompt.speakSeconds);
+      setGuidedSpeakElapsed(0);
+      setStarterIndex(null);
       lastPivotElapsedRef.current = 0;
       setLastPivotElapsed(0);
 
@@ -347,9 +376,9 @@ export function OralSimulator() {
     [speakFrench]
   );
 
-  // Prep timer (Tâche 2)
+  // Prep timer (Tâche 2 — strict auto-advance in Exam Mode, paused in Guided Practice Mode)
   useEffect(() => {
-    if (phase !== "prep" || !prompt) return;
+    if (phase !== "prep" || !prompt || simulationMode === "guided") return;
     const interval = setInterval(() => {
       setPrepLeft((prev) => {
         if (prev <= 1) {
@@ -361,11 +390,18 @@ export function OralSimulator() {
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [phase, prompt, enterSpeakingPhase]);
+  }, [phase, prompt, simulationMode, enterSpeakingPhase]);
 
-  // Speaking timer + auto-submit at 00:00
+  // Speaking timer: strict countdown + auto-submit in Exam Mode, passive elapsed timer in Guided Mode
   useEffect(() => {
     if (phase !== "speaking") return;
+    if (simulationMode === "guided") {
+      const interval = setInterval(() => {
+        setGuidedSpeakElapsed((prev) => prev + 1);
+      }, 1000);
+      return () => clearInterval(interval);
+    }
+
     const interval = setInterval(() => {
       setSpeakLeft((prev) => {
         if (prev <= 1) {
@@ -377,7 +413,7 @@ export function OralSimulator() {
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [phase, finishAndEvaluate]);
+  }, [phase, simulationMode, finishAndEvaluate]);
 
   const handleSelectTask = (task: OralTaskId) => {
     stopMic();
@@ -389,6 +425,8 @@ export function OralSimulator() {
     setDraftSpeech("");
     setPrepNotes("");
     setCheckedSteps({});
+    setStarterIndex(null);
+    setGuidedSpeakElapsed(0);
     setEvaluation(null);
     setErrorMsg(null);
   };
@@ -403,6 +441,8 @@ export function OralSimulator() {
     setDraftSpeech("");
     setPrepNotes("");
     setCheckedSteps({});
+    setStarterIndex(null);
+    setGuidedSpeakElapsed(0);
 
     try {
       const res = await fetch("/api/oral/prompt", {
@@ -441,7 +481,10 @@ export function OralSimulator() {
 
     stopMic();
     const cfg = ORAL_TASK_CONFIGS[prompt.task];
-    const elapsed = Math.max(0, cfg.speakSeconds - speakLeft);
+    const elapsed =
+      simulationMode === "guided"
+        ? guidedSpeakElapsed
+        : Math.max(0, cfg.speakSeconds - speakLeft);
 
     const studentMsg: OralTurnMessage = {
       id: `stu-${Date.now()}`,
@@ -471,11 +514,13 @@ export function OralSimulator() {
           studentMessage: combined,
           elapsedSeconds: elapsed,
           forceTopicPivot: shouldPivot,
+          mode: simulationMode,
         }),
       });
       const data = (await res.json()) as {
         examinerReply?: string;
         topicPivot?: boolean;
+        coach_upgrade?: string;
         error?: string;
       };
       if (!res.ok || !data.examinerReply) {
@@ -494,7 +539,14 @@ export function OralSimulator() {
         timestampSeconds: elapsed,
         topicPivot: data.topicPivot,
       };
-      setTranscript((prev) => [...prev, examinerMsg]);
+      setTranscript((prev) => [
+        ...prev.map((m) =>
+          m.id === studentMsg.id && data.coach_upgrade
+            ? { ...m, coachUpgrade: data.coach_upgrade }
+            : m
+        ),
+        examinerMsg,
+      ]);
       speakFrench(data.examinerReply);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Erreur de communication.");
@@ -504,12 +556,20 @@ export function OralSimulator() {
   };
 
   const elapsedSeconds = prompt
-    ? Math.max(0, ORAL_TASK_CONFIGS[prompt.task].speakSeconds - speakLeft)
+    ? simulationMode === "guided"
+      ? guidedSpeakElapsed
+      : Math.max(0, ORAL_TASK_CONFIGS[prompt.task].speakSeconds - speakLeft)
     : 0;
   const secondsSinceLastPivot = elapsedSeconds - lastPivotElapsed;
+  const activeStarterPair =
+    prompt && starterIndex !== null
+      ? ORAL_C1_STARTERS[prompt.task][starterIndex % ORAL_C1_STARTERS[prompt.task].length]
+      : null;
 
   return (
     <section className="space-y-4">
+      <ModeToggle mode={simulationMode} onChange={setSimulationMode} />
+
       {/* Task Selector */}
       <div className="grid grid-cols-3 gap-2">
         {TASK_LIST.map((taskId) => {
@@ -609,7 +669,7 @@ export function OralSimulator() {
             </span>
             <span className="flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-1 font-mono text-sm font-bold text-amber-800 dark:text-amber-200">
               <Clock className="h-4 w-4" />
-              {formatSeconds(prepLeft)}
+              {simulationMode === "guided" ? "Libre" : formatSeconds(prepLeft)}
             </span>
           </div>
 
@@ -653,16 +713,26 @@ export function OralSimulator() {
                       : `Sujet : ${secondsSinceLastPivot}s`}
                   </span>
                 )}
-                <span
-                  className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-xs font-bold ${
-                    speakLeft <= 30
-                      ? "bg-rose-500/15 text-rose-600 dark:text-rose-400 animate-pulse"
-                      : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                  }`}
-                >
-                  <Clock className="h-3.5 w-3.5" />
-                  {formatSeconds(speakLeft)}
-                </span>
+                {simulationMode === "exam" ? (
+                  <span
+                    className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-xs font-bold ${
+                      speakLeft <= 30
+                        ? "bg-rose-500/15 text-rose-600 dark:text-rose-400 animate-pulse"
+                        : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                    }`}
+                  >
+                    <Clock className="h-3.5 w-3.5" />
+                    {formatSeconds(speakLeft)}
+                  </span>
+                ) : (
+                  <span
+                    title="Chronomètre libre (sans soumission automatique)"
+                    className="flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-xs font-bold text-amber-700 dark:text-amber-300"
+                  >
+                    <Clock className="h-3.5 w-3.5" />
+                    {formatSeconds(guidedSpeakElapsed)}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -672,8 +742,8 @@ export function OralSimulator() {
             </p>
           </div>
 
-          {/* Tâche 3 On-Screen Structure Checklist */}
-          {prompt.task === "tache3" && (
+          {/* Tâche 3 On-Screen Structure Checklist (Guided Practice Mode only) */}
+          {simulationMode === "guided" && prompt.task === "tache3" && (
             <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/5 p-3.5 dark:bg-indigo-500/10">
               <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
                 <CheckSquare className="h-4 w-4" />
@@ -753,6 +823,18 @@ export function OralSimulator() {
                   </div>
                   <p>{msg.text}</p>
                 </div>
+
+                {simulationMode === "guided" &&
+                  msg.speaker === "student" &&
+                  msg.coachUpgrade && (
+                    <div className="mt-1.5 max-w-[88%] rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-900 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-200">
+                      <div className="mb-0.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                        <Lightbulb className="h-3 w-3" />
+                        Coach Tip
+                      </div>
+                      <p>{msg.coachUpgrade}</p>
+                    </div>
+                  )}
               </div>
             ))}
 
@@ -809,6 +891,49 @@ export function OralSimulator() {
                 </button>
               )}
             </div>
+
+            {simulationMode === "guided" && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setStarterIndex((prev) => (prev === null ? 0 : prev + 1))
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-500/25 dark:text-amber-200"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Stuck? Give me a C1 starter
+                </button>
+
+                {activeStarterPair && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-2.5 text-xs dark:bg-amber-500/10">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                        Relances C1 suggérées
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setStarterIndex(null)}
+                        aria-label="Fermer les amorces C1"
+                        className="rounded p-0.5 text-slate-500 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:bg-slate-800"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {activeStarterPair.map((phrase, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-lg border border-amber-500/20 bg-white/80 px-2.5 py-1.5 font-medium text-slate-800 dark:bg-slate-950/60 dark:text-slate-200"
+                        >
+                          « {phrase} »
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {(textFallbackMode || draftSpeech || interimSpeech) && (
               <textarea
