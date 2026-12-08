@@ -1,0 +1,26 @@
+{
+  "name": "TCF C1 Coach — Expression Écrite & Orale",
+  "short_name": "TCF C1",
+  "description": "Mobile-first AI simulator and C1 vault to reach 14+/20 on TCF Expression Écrite and Expression Orale.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090d16",
+  "theme_color": "#0f172a",
+  "lang": "fr",
+  "icons": [
+    {
+      "src": "/icons/icon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
