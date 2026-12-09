@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { postJsonWithStatus, PromptPrefetchCache } from "@/lib/api-client";
 import { saveEvaluationToVault } from "@/lib/storage";
 import {
   countFrenchWords,
@@ -67,11 +68,15 @@ export function EcritSimulator() {
   const [coachHint, setCoachHint] = useState<CoachHint | null>(null);
   const [isFetchingHint, setIsFetchingHint] = useState(false);
   const [hintError, setHintError] = useState<string | null>(null);
+  const [busyStatus, setBusyStatus] = useState<string | null>(null);
 
   const recentTopicsRef = useRef<string[]>([]);
   const draftsRef = useRef<DraftMap>(EMPTY_DRAFTS);
   const promptsRef = useRef<EcritPrompt[]>([]);
   const submittingRef = useRef(false);
+  const prefetchCacheRef = useRef(
+    new PromptPrefetchCache<{ prompts: EcritPrompt[]; themes?: string[] }>()
+  );
 
   useEffect(() => {
     draftsRef.current = drafts;
@@ -144,15 +149,14 @@ export function EcritSimulator() {
           responseText: draftsRef.current[p.task] || "",
         }));
 
-        const res = await fetch("/api/ecrit/evaluate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ submissions }),
-        });
-
-        const data = (await res.json()) as { evaluation?: TcfEvaluation; error?: string };
-        if (!res.ok || !data.evaluation) {
-          throw new Error(data.error || "Impossible d'évaluer la copie.");
+        const data = await postJsonWithStatus<{ evaluation?: TcfEvaluation }>(
+          "/api/ecrit/evaluate",
+          { submissions },
+          setBusyStatus,
+          "Impossible d'évaluer la copie."
+        );
+        if (!data.evaluation) {
+          throw new Error("Impossible d'évaluer la copie.");
         }
 
         setEvaluation(data.evaluation);
@@ -179,6 +183,7 @@ export function EcritSimulator() {
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Erreur lors de la correction.");
       } finally {
+        setBusyStatus(null);
         setIsEvaluating(false);
         submittingRef.current = false;
       }
@@ -210,12 +215,52 @@ export function EcritSimulator() {
     return () => clearInterval(interval);
   }, [timerRunning, simulationMode, submitEvaluation]);
 
+  const fetchPromptBatch = useCallback(
+    async (targetMode: EcritMode, onStatus?: (msg: string) => void) => {
+      const data = await postJsonWithStatus<{
+        prompts?: EcritPrompt[];
+        themes?: string[];
+      }>(
+        "/api/ecrit/prompt",
+        {
+          mode: targetMode,
+          recentTopics: recentTopicsRef.current,
+        },
+        onStatus,
+        "Erreur lors de la génération du sujet."
+      );
+      if (!data.prompts || data.prompts.length === 0) {
+        throw new Error("Erreur lors de la génération du sujet.");
+      }
+      return { prompts: data.prompts, themes: data.themes };
+    },
+    []
+  );
+
+  const triggerPrefetch = useCallback(
+    (targetMode: EcritMode) => {
+      prefetchCacheRef.current.prefetch(targetMode, () => fetchPromptBatch(targetMode));
+    },
+    [fetchPromptBatch]
+  );
+
+  // Lightweight background prefetch so the next prompt is warmed while the user works
+  useEffect(() => {
+    if (prompts.length === 0 || isGenerating) return;
+    const timer = setTimeout(() => {
+      triggerPrefetch(mode);
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [prompts, mode, isGenerating, triggerPrefetch]);
+
   const handleSelectMode = (nextMode: EcritMode) => {
+    prefetchCacheRef.current.clear();
     setMode(nextMode);
     setPrompts([]);
     setDrafts(EMPTY_DRAFTS);
     setEvaluation(null);
     setErrorMsg(null);
+    setBusyStatus(null);
     setCoachHint(null);
     setHintError(null);
     setTimerRunning(false);
@@ -232,6 +277,7 @@ export function EcritSimulator() {
   const handleGeneratePrompt = async () => {
     setIsGenerating(true);
     setErrorMsg(null);
+    setBusyStatus(null);
     setEvaluation(null);
     setAutoSubmittedNotice(false);
     setCoachHint(null);
@@ -239,22 +285,10 @@ export function EcritSimulator() {
     setDrafts(EMPTY_DRAFTS);
 
     try {
-      const res = await fetch("/api/ecrit/prompt", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode,
-          recentTopics: recentTopicsRef.current,
-        }),
-      });
-      const data = (await res.json()) as {
-        prompts?: EcritPrompt[];
-        themes?: string[];
-        error?: string;
-      };
-      if (!res.ok || !data.prompts || data.prompts.length === 0) {
-        throw new Error(data.error || "Erreur lors de la génération du sujet.");
-      }
+      const prefetched = prefetchCacheRef.current.consume(mode);
+      const data = prefetched
+        ? await prefetched
+        : await fetchPromptBatch(mode, setBusyStatus);
 
       recentTopicsRef.current = [
         ...(data.themes || []),
@@ -274,6 +308,7 @@ export function EcritSimulator() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Impossible de générer un sujet.");
     } finally {
+      setBusyStatus(null);
       setIsGenerating(false);
     }
   };
@@ -284,22 +319,23 @@ export function EcritSimulator() {
     setHintError(null);
 
     try {
-      const res = await fetch("/api/coach-hint", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await postJsonWithStatus<{ hint?: CoachHint }>(
+        "/api/coach-hint",
+        {
           prompt: currentPrompt,
           draftText: currentDraft,
-        }),
-      });
-      const data = (await res.json()) as { hint?: CoachHint; error?: string };
-      if (!res.ok || !data.hint) {
-        throw new Error(data.error || "Impossible de récupérer un conseil C1.");
+        },
+        setBusyStatus,
+        "Impossible de récupérer un conseil C1."
+      );
+      if (!data.hint) {
+        throw new Error("Impossible de récupérer un conseil C1.");
       }
       setCoachHint(data.hint);
     } catch (err) {
       setHintError(err instanceof Error ? err.message : "Erreur lors du chargement du conseil.");
     } finally {
+      setBusyStatus(null);
       setIsFetchingHint(false);
     }
   };
@@ -335,13 +371,15 @@ export function EcritSimulator() {
         <button
           type="button"
           onClick={handleGeneratePrompt}
+          onMouseEnter={() => triggerPrefetch(mode)}
+          onFocus={() => triggerPrefetch(mode)}
           disabled={isGenerating || isEvaluating}
           className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:opacity-60"
         >
           {isGenerating ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              Génération du sujet...
+              {busyStatus || "Génération du sujet..."}
             </>
           ) : prompts.length > 0 ? (
             <>
@@ -662,7 +700,9 @@ export function EcritSimulator() {
       {isEvaluating && !evaluation && (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-8 text-center dark:border-slate-800 dark:bg-slate-900/70">
           <Loader2 className="h-8 w-8 animate-spin text-indigo-500" />
-          <p className="mt-3 text-sm font-semibold">Analyse de votre copie par le jury FEI...</p>
+          <p className="mt-3 text-sm font-semibold">
+            {busyStatus || "Analyse de votre copie par le jury FEI..."}
+          </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             Évaluation du lexique, de la morphosyntaxe, des connecteurs C1 et réécriture modèle.
           </p>
@@ -683,6 +723,8 @@ export function EcritSimulator() {
           <button
             type="button"
             onClick={handleGeneratePrompt}
+            onMouseEnter={() => triggerPrefetch(mode)}
+            onFocus={() => triggerPrefetch(mode)}
             className="flex w-full items-center justify-center gap-2 rounded-2xl border border-indigo-500/40 bg-indigo-500/10 py-3 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-500/20 dark:text-indigo-300"
           >
             <RefreshCw className="h-4 w-4" />

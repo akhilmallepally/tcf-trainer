@@ -2,12 +2,14 @@ import { NextResponse } from "next/server";
 import {
   extractApiError,
   FEI_EXAMINER_SYSTEM_PROMPT,
-  getGeminiClient,
+  generateWithRetry,
   normalizeEvaluation,
   TCF_EVALUATION_SCHEMA,
 } from "@/lib/gemini";
 import { ORAL_TASK_CONFIGS } from "@/lib/tcf-rubric";
 import { OralPrompt, OralTaskId, OralTurnMessage, TcfEvaluation } from "@/lib/types";
+
+export const preferredRegion = "auto";
 
 export async function POST(request: Request) {
   try {
@@ -18,7 +20,6 @@ export async function POST(request: Request) {
       elapsedSeconds: number;
     };
 
-    const { ai, model } = getGeminiClient();
     const cfg = ORAL_TASK_CONFIGS[body.task];
 
     const studentUtterances = (body.transcript || []).filter((m) => m.speaker === "student");
@@ -38,8 +39,7 @@ Student turns count: ${studentUtterances.length}
 Full Transcript:
 ${formattedTranscript || "(Aucune prise de parole enregistrée)"}`;
 
-    const response = await ai.models.generateContent({
-      model,
+    const response = await generateWithRetry({
       contents: promptText,
       config: {
         systemInstruction: FEI_EXAMINER_SYSTEM_PROMPT,

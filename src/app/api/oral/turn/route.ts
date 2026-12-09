@@ -1,7 +1,9 @@
 import { Schema, Type } from "@google/genai";
 import { NextResponse } from "next/server";
-import { extractApiError, getGeminiClient } from "@/lib/gemini";
+import { extractApiError, generateWithRetry } from "@/lib/gemini";
 import { OralPrompt, OralTaskId, OralTurnMessage, SimulationMode } from "@/lib/types";
+
+export const preferredRegion = "auto";
 
 const BASE_TURN_PROPERTIES = {
   examinerReply: {
@@ -47,8 +49,6 @@ export async function POST(request: Request) {
 
     const isGuided = body.mode === "guided";
 
-    const { ai, model } = getGeminiClient();
-
     const transcriptText = (body.history || [])
       .map((m) => `${m.speaker === "examiner" ? "Examinateur" : "Candidat"}: ${m.text}`)
       .join("\n");
@@ -79,8 +79,7 @@ Acknowledge the candidate's point concisely and pose one probing C1 counter-argu
       ? `\n\nIn addition, provide coach_upgrade: a single concise 1-line tip showing how a C1 speaker would rephrase the candidate's last spoken point more naturally, idiomatically, or with a stronger C1 connector/grammar (format: "You said: '<short quote>' → C1 upgrade: '<natural C1 phrasing>'"). Keep it to 1 line.`
       : "";
 
-    const response = await ai.models.generateContent({
-      model,
+    const response = await generateWithRetry({
       contents: `${roleDirective}${coachInstruction}
 
 Elapsed time: ${body.elapsedSeconds}s

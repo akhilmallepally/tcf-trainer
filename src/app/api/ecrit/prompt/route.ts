@@ -1,9 +1,11 @@
 import { Schema, Type } from "@google/genai";
 import { NextResponse } from "next/server";
-import { extractApiError, getGeminiClient } from "@/lib/gemini";
+import { extractApiError, generateWithRetry } from "@/lib/gemini";
 import { ECRIT_TASK_CONFIGS } from "@/lib/tcf-rubric";
 import { pickRandomTheme, SelectedTheme } from "@/lib/themes";
 import { EcritMode, EcritPrompt, EcritTaskId } from "@/lib/types";
+
+export const preferredRegion = "auto";
 
 const SINGLE_PROMPT_SCHEMA: Schema = {
   type: Type.OBJECT,
@@ -80,8 +82,6 @@ export async function POST(request: Request) {
         ? `\nAvoid repeating these recent topics/themes: ${recentTopics.slice(0, 8).join(", ")}.`
         : "";
 
-    const { ai, model } = getGeminiClient();
-
     if (mode === "full_exam") {
       const usedCategories = new Set<string>();
       const t1Theme = pickRandomTheme(recentTopics, usedCategories);
@@ -90,15 +90,16 @@ export async function POST(request: Request) {
       usedCategories.add(t2Theme.category);
       const t3Theme = pickRandomTheme(recentTopics, usedCategories);
 
-      const response = await ai.models.generateContent({
-        model,
+      const response = await generateWithRetry({
         contents: `Generate a complete, cohesive 3-task TCF Expression Écrite exam (Tâche 1, Tâche 2, Tâche 3) with varied realistic contemporary French/Francophone themes.${avoidClause}
 1) ${buildPromptInstruction("tache1", t1Theme)}
 2) ${buildPromptInstruction("tache2", t2Theme)}
 3) ${buildPromptInstruction("tache3", t3Theme)}
 Return all 3 prompts in order: tache1, tache2, tache3.`,
+        minimalThinking: true,
         config: {
           temperature: 0.9,
+          maxOutputTokens: 1600,
           responseMimeType: "application/json",
           responseSchema: FULL_EXAM_SCHEMA,
         },
@@ -115,11 +116,12 @@ Return all 3 prompts in order: tache1, tache2, tache3.`,
     }
 
     const theme = pickRandomTheme(recentTopics);
-    const response = await ai.models.generateContent({
-      model,
+    const response = await generateWithRetry({
       contents: `${buildPromptInstruction(mode, theme)}${avoidClause}`,
+      minimalThinking: true,
       config: {
         temperature: 0.9,
+        maxOutputTokens: 700,
         responseMimeType: "application/json",
         responseSchema: SINGLE_PROMPT_SCHEMA,
       },

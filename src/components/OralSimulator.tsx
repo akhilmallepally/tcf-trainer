@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { postJsonWithStatus, PromptPrefetchCache } from "@/lib/api-client";
 import { saveEvaluationToVault } from "@/lib/storage";
 import {
   formatSeconds,
@@ -90,6 +91,7 @@ export function OralSimulator() {
   const [isExaminerThinking, setIsExaminerThinking] = useState(false);
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busyStatus, setBusyStatus] = useState<string | null>(null);
 
   const [manualTextFallback, setManualTextFallback] = useState(false);
   const [lastPivotElapsed, setLastPivotElapsed] = useState(0);
@@ -125,6 +127,9 @@ export function OralSimulator() {
   const simulationModeRef = useRef<SimulationMode>("exam");
   const draftSpeechRef = useRef("");
   const evaluatingRef = useRef(false);
+  const prefetchCacheRef = useRef(
+    new PromptPrefetchCache<{ prompt: OralPrompt; theme?: string }>()
+  );
 
   useEffect(() => {
     transcriptRef.current = transcript;
@@ -318,19 +323,19 @@ export function OralSimulator() {
     }
 
     try {
-      const res = await fetch("/api/oral/evaluate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await postJsonWithStatus<{ evaluation?: TcfEvaluation }>(
+        "/api/oral/evaluate",
+        {
           task: activePrompt.task,
           prompt: activePrompt,
           transcript: finalTranscript,
           elapsedSeconds: elapsed,
-        }),
-      });
-      const data = (await res.json()) as { evaluation?: TcfEvaluation; error?: string };
-      if (!res.ok || !data.evaluation) {
-        throw new Error(data.error || "Erreur d'évaluation orale.");
+        },
+        setBusyStatus,
+        "Erreur d'évaluation orale."
+      );
+      if (!data.evaluation) {
+        throw new Error("Erreur d'évaluation orale.");
       }
 
       setEvaluation(data.evaluation);
@@ -350,6 +355,7 @@ export function OralSimulator() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Erreur lors de l'évaluation.");
     } finally {
+      setBusyStatus(null);
       setIsEvaluating(false);
       evaluatingRef.current = false;
     }
@@ -415,9 +421,48 @@ export function OralSimulator() {
     return () => clearInterval(interval);
   }, [phase, simulationMode, finishAndEvaluate]);
 
+  const fetchOralPrompt = useCallback(
+    async (task: OralTaskId, onStatus?: (msg: string) => void) => {
+      const data = await postJsonWithStatus<{
+        prompt?: OralPrompt;
+        theme?: string;
+      }>(
+        "/api/oral/prompt",
+        {
+          task,
+          recentTopics: recentTopicsRef.current,
+        },
+        onStatus,
+        "Impossible de créer la session orale."
+      );
+      if (!data.prompt) {
+        throw new Error("Impossible de créer la session orale.");
+      }
+      return { prompt: data.prompt, theme: data.theme };
+    },
+    []
+  );
+
+  const triggerPrefetch = useCallback(
+    (task: OralTaskId) => {
+      prefetchCacheRef.current.prefetch(task, () => fetchOralPrompt(task));
+    },
+    [fetchOralPrompt]
+  );
+
+  // Lightweight background prefetch so the next oral prompt is warmed during the session
+  useEffect(() => {
+    if (!prompt || isLoadingPrompt) return;
+    const timer = setTimeout(() => {
+      triggerPrefetch(selectedTask);
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [prompt, selectedTask, isLoadingPrompt, triggerPrefetch]);
+
   const handleSelectTask = (task: OralTaskId) => {
     stopMic();
     stopTts();
+    prefetchCacheRef.current.clear();
     setSelectedTask(task);
     setPrompt(null);
     setPhase("idle");
@@ -429,6 +474,7 @@ export function OralSimulator() {
     setGuidedSpeakElapsed(0);
     setEvaluation(null);
     setErrorMsg(null);
+    setBusyStatus(null);
   };
 
   const handleStartSession = async () => {
@@ -436,6 +482,7 @@ export function OralSimulator() {
     stopTts();
     setIsLoadingPrompt(true);
     setErrorMsg(null);
+    setBusyStatus(null);
     setEvaluation(null);
     setTranscript([]);
     setDraftSpeech("");
@@ -445,22 +492,10 @@ export function OralSimulator() {
     setGuidedSpeakElapsed(0);
 
     try {
-      const res = await fetch("/api/oral/prompt", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          task: selectedTask,
-          recentTopics: recentTopicsRef.current,
-        }),
-      });
-      const data = (await res.json()) as {
-        prompt?: OralPrompt;
-        theme?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.prompt) {
-        throw new Error(data.error || "Impossible de créer la session orale.");
-      }
+      const prefetched = prefetchCacheRef.current.consume(selectedTask);
+      const data = prefetched
+        ? await prefetched
+        : await fetchOralPrompt(selectedTask, setBusyStatus);
 
       recentTopicsRef.current = [
         ...(data.theme ? [data.theme] : []),
@@ -478,6 +513,7 @@ export function OralSimulator() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Erreur de démarrage.");
     } finally {
+      setBusyStatus(null);
       setIsLoadingPrompt(false);
     }
   };
@@ -512,10 +548,13 @@ export function OralSimulator() {
       prompt.task === "tache1" && elapsed - lastPivotElapsedRef.current >= 22;
 
     try {
-      const res = await fetch("/api/oral/turn", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await postJsonWithStatus<{
+        examinerReply?: string;
+        topicPivot?: boolean;
+        coach_upgrade?: string;
+      }>(
+        "/api/oral/turn",
+        {
           task: prompt.task,
           prompt,
           history: nextHistory,
@@ -523,16 +562,12 @@ export function OralSimulator() {
           elapsedSeconds: elapsed,
           forceTopicPivot: shouldPivot,
           mode: simulationMode,
-        }),
-      });
-      const data = (await res.json()) as {
-        examinerReply?: string;
-        topicPivot?: boolean;
-        coach_upgrade?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.examinerReply) {
-        throw new Error(data.error || "Réponse de l'examinateur indisponible.");
+        },
+        setBusyStatus,
+        "Réponse de l'examinateur indisponible."
+      );
+      if (!data.examinerReply) {
+        throw new Error("Réponse de l'examinateur indisponible.");
       }
 
       if (data.topicPivot) {
@@ -559,6 +594,7 @@ export function OralSimulator() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Erreur de communication.");
     } finally {
+      setBusyStatus(null);
       setIsExaminerThinking(false);
     }
   };
@@ -612,13 +648,15 @@ export function OralSimulator() {
         <button
           type="button"
           onClick={handleStartSession}
+          onMouseEnter={() => triggerPrefetch(selectedTask)}
+          onFocus={() => triggerPrefetch(selectedTask)}
           disabled={isLoadingPrompt || isEvaluating}
           className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:opacity-60"
         >
           {isLoadingPrompt ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              Préparation...
+              {busyStatus || "Préparation..."}
             </>
           ) : prompt ? (
             <>
@@ -849,7 +887,7 @@ export function OralSimulator() {
             {isExaminerThinking && (
               <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                L&apos;examinateur prépare sa réplique...
+                {busyStatus || "L'examinateur prépare sa réplique..."}
               </div>
             )}
 
@@ -985,7 +1023,9 @@ export function OralSimulator() {
       {isEvaluating && (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-8 text-center dark:border-slate-800 dark:bg-slate-900/70">
           <Loader2 className="h-8 w-8 animate-spin text-indigo-500" />
-          <p className="mt-3 text-sm font-semibold">Évaluation orale FEI en cours...</p>
+          <p className="mt-3 text-sm font-semibold">
+            {busyStatus || "Évaluation orale FEI en cours..."}
+          </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             Notation sur 20, détection des connecteurs C1 et réécriture modèle.
           </p>
@@ -1002,6 +1042,8 @@ export function OralSimulator() {
           <button
             type="button"
             onClick={handleStartSession}
+            onMouseEnter={() => triggerPrefetch(selectedTask)}
+            onFocus={() => triggerPrefetch(selectedTask)}
             className="flex w-full items-center justify-center gap-2 rounded-2xl border border-indigo-500/40 bg-indigo-500/10 py-3 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-500/20 dark:text-indigo-300"
           >
             <RefreshCw className="h-4 w-4" />

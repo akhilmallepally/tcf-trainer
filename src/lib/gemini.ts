@@ -1,11 +1,32 @@
-import { GoogleGenAI, Schema, Type } from "@google/genai";
+import {
+  GenerateContentConfig,
+  GenerateContentResponse,
+  GoogleGenAI,
+  Schema,
+  ThinkingConfig,
+  ThinkingLevel,
+  Type,
+} from "@google/genai";
 import { scoreToCefr } from "./tcf-rubric";
 import { TcfEvaluation } from "./types";
+
+export const PRIMARY_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.8-flash"] as const;
+const RETRY_BACKOFF_MS = [800, 1600, 2500] as const;
 
 export class GeminiConfigError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "GeminiConfigError";
+  }
+}
+
+export class GeminiTransientError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "GeminiTransientError";
+    this.status = status;
   }
 }
 
@@ -16,8 +37,119 @@ export function getGeminiClient(): { ai: GoogleGenAI; model: string } {
       "GEMINI_API_KEY manquante ou non configurée dans .env.local. Ajoutez votre clé API Google Gemini puis redémarrez le serveur."
     );
   }
-  const model = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
+  const model = process.env.GEMINI_MODEL?.trim() || PRIMARY_GEMINI_MODEL;
   return { ai: new GoogleGenAI({ apiKey }), model };
+}
+
+function getErrorStatusCode(error: unknown): number | null {
+  if (error instanceof GeminiTransientError) return error.status;
+  if (typeof error === "object" && error !== null) {
+    const maybeStatus = (error as { status?: unknown; code?: unknown }).status;
+    if (typeof maybeStatus === "number") return maybeStatus;
+    const maybeCode = (error as { code?: unknown }).code;
+    if (typeof maybeCode === "number") return maybeCode;
+  }
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  if (/\b503\b|UNAVAILABLE|high demand|overloaded/i.test(msg)) return 503;
+  if (/\b429\b|RESOURCE_EXHAUSTED|rate limit|quota/i.test(msg)) return 429;
+  return null;
+}
+
+function isRetryableStatus(status: number | null): status is 503 | 429 {
+  return status === 503 || status === 429;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resolveThinkingConfig(
+  modelName: string,
+  minimalThinking: boolean,
+  baseThinkingConfig?: ThinkingConfig
+): ThinkingConfig | undefined {
+  if (!minimalThinking) return baseThinkingConfig;
+  // Gemini 2.5 models use thinkingBudget: 0; Gemini 3.x+ models use thinkingLevel: MINIMAL.
+  if (/gemini-2\.5/i.test(modelName)) {
+    return { ...baseThinkingConfig, thinkingBudget: 0 };
+  }
+  return { ...baseThinkingConfig, thinkingLevel: ThinkingLevel.MINIMAL };
+}
+
+export interface GenerateWithRetryParams {
+  contents: string;
+  config?: GenerateContentConfig;
+  minimalThinking?: boolean;
+  model?: string;
+}
+
+/**
+ * Calls Gemini with automatic retry (800ms, 1600ms, 2500ms) on 503/429 errors
+ * and automatic model fallback if the primary model remains unavailable.
+ */
+export async function generateWithRetry({
+  contents,
+  config,
+  minimalThinking = false,
+  model: preferredModel,
+}: GenerateWithRetryParams): Promise<GenerateContentResponse> {
+  const { ai, model: defaultModel } = getGeminiClient();
+  const primary = preferredModel || defaultModel;
+  const candidateModels = [
+    primary,
+    ...FALLBACK_GEMINI_MODELS.filter((m) => m !== primary),
+  ];
+
+  let lastError: unknown;
+
+  for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx++) {
+    const currentModel = candidateModels[modelIdx];
+    const isPrimary = modelIdx === 0;
+    const maxRetries = isPrimary ? RETRY_BACKOFF_MS.length : 1;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const thinkingConfig = resolveThinkingConfig(
+          currentModel,
+          minimalThinking,
+          config?.thinkingConfig
+        );
+        const mergedConfig: GenerateContentConfig | undefined =
+          config || thinkingConfig
+            ? {
+                ...config,
+                ...(thinkingConfig ? { thinkingConfig } : {}),
+              }
+            : undefined;
+
+        return await ai.models.generateContent({
+          model: currentModel,
+          contents,
+          config: mergedConfig,
+        });
+      } catch (error) {
+        lastError = error;
+        const status = getErrorStatusCode(error);
+        if (!isRetryableStatus(status)) {
+          throw error;
+        }
+        if (attempt < maxRetries) {
+          const delayMs = RETRY_BACKOFF_MS[attempt] ?? 2500;
+          await sleep(delayMs);
+          continue;
+        }
+      }
+    }
+  }
+
+  const finalStatus = getErrorStatusCode(lastError);
+  if (isRetryableStatus(finalStatus)) {
+    throw new GeminiTransientError(
+      "Serveur occupé, nouvelle tentative...",
+      finalStatus
+    );
+  }
+  throw lastError;
 }
 
 const CRITERION_SCHEMA: Schema = {
@@ -144,6 +276,21 @@ export function extractApiError(error: unknown): { message: string; status: numb
   if (error instanceof GeminiConfigError) {
     return { message: error.message, status: 400 };
   }
-  const msg = error instanceof Error ? error.message : "Erreur serveur Gemini inattendue.";
-  return { message: msg, status: 500 };
+  const transientStatus = getErrorStatusCode(error);
+  if (isRetryableStatus(transientStatus)) {
+    return {
+      message: "Serveur occupé, nouvelle tentative...",
+      status: transientStatus,
+    };
+  }
+  const rawMsg = error instanceof Error ? error.message : "Erreur serveur Gemini inattendue.";
+  try {
+    const parsed = JSON.parse(rawMsg) as { error?: { message?: string } };
+    if (parsed?.error?.message) {
+      return { message: parsed.error.message, status: 500 };
+    }
+  } catch {
+    // not JSON
+  }
+  return { message: rawMsg, status: 500 };
 }

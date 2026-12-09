@@ -1,9 +1,11 @@
 import { Schema, Type } from "@google/genai";
 import { NextResponse } from "next/server";
-import { extractApiError, getGeminiClient } from "@/lib/gemini";
+import { extractApiError, generateWithRetry } from "@/lib/gemini";
 import { ORAL_TASK_CONFIGS } from "@/lib/tcf-rubric";
 import { pickRandomTheme } from "@/lib/themes";
 import { OralPrompt, OralTaskId } from "@/lib/types";
+
+export const preferredRegion = "auto";
 
 const ORAL_PROMPT_SCHEMA: Schema = {
   type: Type.OBJECT,
@@ -45,8 +47,6 @@ Build this oral session around this exact theme category and sub-angle so it is 
         ? `\nAvoid repeating these recent themes/topics: ${recentTopics.slice(0, 8).join(", ")}.`
         : "";
 
-    const { ai, model } = getGeminiClient();
-
     let instruction = "";
     if (task === "tache1") {
       instruction = `Create a realistic TCF Expression Orale Tâche 1 (Entretien dirigé, 2 minutes, no prep) scenario in French.
@@ -70,11 +70,12 @@ Base the abstract societal debate question directly on this theme category and s
 - examinerOpening: the examiner reading the debate question aloud and inviting the candidate to begin (1-2 concise sentences).`;
     }
 
-    const response = await ai.models.generateContent({
-      model,
+    const response = await generateWithRetry({
       contents: `${instruction}${avoidClause}`,
+      minimalThinking: true,
       config: {
         temperature: 0.9,
+        maxOutputTokens: 550,
         responseMimeType: "application/json",
         responseSchema: ORAL_PROMPT_SCHEMA,
       },

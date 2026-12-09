@@ -3,12 +3,14 @@ import { NextResponse } from "next/server";
 import {
   extractApiError,
   FEI_EXAMINER_SYSTEM_PROMPT,
-  getGeminiClient,
+  generateWithRetry,
   normalizeEvaluation,
   TCF_EVALUATION_SCHEMA,
 } from "@/lib/gemini";
 import { countFrenchWords, ECRIT_TASK_CONFIGS } from "@/lib/tcf-rubric";
 import { EcritPrompt, EcritTaskId, TcfEvaluation } from "@/lib/types";
+
+export const preferredRegion = "auto";
 
 interface SubmissionItem {
   task: EcritTaskId;
@@ -37,8 +39,6 @@ export async function POST(request: Request) {
     if (submissions.length === 0) {
       return NextResponse.json({ error: "Aucune copie soumise." }, { status: 400 });
     }
-
-    const { ai, model } = getGeminiClient();
 
     const formattedSections = submissions
       .map((item) => {
@@ -86,8 +86,7 @@ CRITICAL REQUIREMENT FOR c1_model_rewrite:
 
 ${formattedSections}`;
 
-    const response = await ai.models.generateContent({
-      model,
+    const response = await generateWithRetry({
       contents: userPrompt,
       config: {
         systemInstruction: FEI_EXAMINER_SYSTEM_PROMPT,
@@ -107,8 +106,7 @@ ${formattedSections}`;
         currentRewriteWords < singleCfg.c1RewriteMinWords ||
         currentRewriteWords > singleCfg.c1RewriteMaxWords
       ) {
-        const adjustResponse = await ai.models.generateContent({
-          model,
+        const adjustResponse = await generateWithRetry({
           contents: `Adjust ONLY the length of the following French C1 model rewrite for ${singleCfg.label} so its space-delimited word count is STRICTLY between ${singleCfg.c1RewriteMinWords} and ${singleCfg.c1RewriteMaxWords} words (currently ${currentRewriteWords} words — never under ${singleCfg.c1RewriteMinWords}, never over ${singleCfg.c1RewriteMaxWords}).
 Keep the exact same core ideas, authentic C1 structures (subjonctif, conditionnel, gérondif) and connectors, and verify flawless French spelling and elisions (no typos like "Je t' prie").
 

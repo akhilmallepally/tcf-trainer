@@ -1,12 +1,14 @@
 import { Schema, Type } from "@google/genai";
 import { NextResponse } from "next/server";
-import { extractApiError, getGeminiClient } from "@/lib/gemini";
+import { extractApiError, generateWithRetry } from "@/lib/gemini";
 import {
   countFrenchSentences,
   countFrenchWords,
   ECRIT_TASK_CONFIGS,
 } from "@/lib/tcf-rubric";
 import { CoachHint, EcritPrompt } from "@/lib/types";
+
+export const preferredRegion = "auto";
 
 const COACH_HINT_SCHEMA: Schema = {
   type: Type.OBJECT,
@@ -57,10 +59,7 @@ export async function POST(request: Request) {
             .join("\n")}`
         : "";
 
-    const { ai, model } = getGeminiClient();
-
-    const response = await ai.models.generateContent({
-      model,
+    const response = await generateWithRetry({
       contents: `You are a supportive, sharp France Éducation International (FEI) TCF C1 writing coach.
 Help the candidate move forward WITHOUT writing the essay for them.
 
