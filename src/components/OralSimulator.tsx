@@ -69,7 +69,9 @@ interface SpeechRecognitionLike {
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 
 type OralPhase = "idle" | "prep" | "speaking" | "evaluated";
+type SpeakTimerStage = "reading_prompt" | "grace_buffer" | "active";
 
+const GRACE_BUFFER_SECONDS = 10;
 const TASK_LIST: OralTaskId[] = ["tache1", "tache2", "tache3"];
 
 export function OralSimulator() {
@@ -81,6 +83,8 @@ export function OralSimulator() {
   const [prepLeft, setPrepLeft] = useState(0);
   const [speakLeft, setSpeakLeft] = useState(ORAL_TASK_CONFIGS.tache1.speakSeconds);
   const [guidedSpeakElapsed, setGuidedSpeakElapsed] = useState(0);
+  const [speakTimerStage, setSpeakTimerStage] = useState<SpeakTimerStage>("active");
+  const [graceLeft, setGraceLeft] = useState(GRACE_BUFFER_SECONDS);
   const [prepNotes, setPrepNotes] = useState("");
 
   const [transcript, setTranscript] = useState<OralTurnMessage[]>([]);
@@ -127,6 +131,7 @@ export function OralSimulator() {
   const simulationModeRef = useRef<SimulationMode>("exam");
   const draftSpeechRef = useRef("");
   const evaluatingRef = useRef(false);
+  const openingTtsDoneRef = useRef<(() => void) | null>(null);
   const prefetchCacheRef = useRef(
     new PromptPrefetchCache<{ prompt: OralPrompt; theme?: string }>()
   );
@@ -160,15 +165,35 @@ export function OralSimulator() {
       window.speechSynthesis.cancel();
     }
     setIsSpeakingTts(false);
+    const finishOpening = openingTtsDoneRef.current;
+    openingTtsDoneRef.current = null;
+    finishOpening?.();
   }, []);
 
   const speakFrench = useCallback(
-    (text: string) => {
+    (text: string, onComplete?: () => void) => {
       if (!ttsEnabled || typeof window === "undefined" || !("speechSynthesis" in window)) {
+        onComplete?.();
         return;
       }
       try {
+        // Cancel any previous utterance without prematurely firing the new callback
+        openingTtsDoneRef.current = null;
         window.speechSynthesis.cancel();
+
+        let completed = false;
+        const finish = () => {
+          if (completed) return;
+          completed = true;
+          if (openingTtsDoneRef.current === finish) {
+            openingTtsDoneRef.current = null;
+          }
+          onComplete?.();
+        };
+        if (onComplete) {
+          openingTtsDoneRef.current = finish;
+        }
+
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.lang = "fr-FR";
         utterance.rate = 1.02;
@@ -180,11 +205,19 @@ export function OralSimulator() {
           utterance.voice = frVoice;
         }
         utterance.onstart = () => setIsSpeakingTts(true);
-        utterance.onend = () => setIsSpeakingTts(false);
-        utterance.onerror = () => setIsSpeakingTts(false);
+        utterance.onend = () => {
+          setIsSpeakingTts(false);
+          finish();
+        };
+        utterance.onerror = () => {
+          setIsSpeakingTts(false);
+          finish();
+        };
         window.speechSynthesis.speak(utterance);
       } catch {
         setIsSpeakingTts(false);
+        openingTtsDoneRef.current = null;
+        onComplete?.();
       }
     },
     [ttsEnabled]
@@ -213,7 +246,10 @@ export function OralSimulator() {
       return;
     }
 
+    openingTtsDoneRef.current = null;
     stopTts();
+    setSpeakTimerStage("active");
+    setGraceLeft(0);
 
     try {
       const rec = new SpeechRec();
@@ -361,6 +397,13 @@ export function OralSimulator() {
     }
   }, [stopMic, stopTts]);
 
+  const skipToActiveTimer = useCallback(() => {
+    openingTtsDoneRef.current = null;
+    stopTts();
+    setGraceLeft(0);
+    setSpeakTimerStage("active");
+  }, [stopTts]);
+
   const enterSpeakingPhase = useCallback(
     (activePrompt: OralPrompt) => {
       setPhase("speaking");
@@ -377,9 +420,24 @@ export function OralSimulator() {
         timestampSeconds: 0,
       };
       setTranscript([opening]);
-      speakFrench(activePrompt.examinerOpening);
+
+      const canSpeakTts =
+        ttsEnabled && typeof window !== "undefined" && "speechSynthesis" in window;
+
+      if (canSpeakTts) {
+        setGraceLeft(GRACE_BUFFER_SECONDS);
+        setSpeakTimerStage("reading_prompt");
+        speakFrench(activePrompt.examinerOpening, () => {
+          setGraceLeft(GRACE_BUFFER_SECONDS);
+          setSpeakTimerStage((curr) => (curr === "reading_prompt" ? "grace_buffer" : curr));
+        });
+      } else {
+        // TTS muted or unsupported: start 10-second grace buffer immediately
+        setGraceLeft(GRACE_BUFFER_SECONDS);
+        setSpeakTimerStage("grace_buffer");
+      }
     },
-    [speakFrench]
+    [speakFrench, ttsEnabled]
   );
 
   // Prep timer (Tâche 2 — strict auto-advance in Exam Mode, paused in Guided Practice Mode)
@@ -398,9 +456,25 @@ export function OralSimulator() {
     return () => clearInterval(interval);
   }, [phase, prompt, simulationMode, enterSpeakingPhase]);
 
-  // Speaking timer: strict countdown + auto-submit in Exam Mode, passive elapsed timer in Guided Mode
+  // 10-second grace buffer countdown after examiner prompt TTS finishes
   useEffect(() => {
-    if (phase !== "speaking") return;
+    if (phase !== "speaking" || speakTimerStage !== "grace_buffer") return;
+    const interval = setInterval(() => {
+      setGraceLeft((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          setSpeakTimerStage("active");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [phase, speakTimerStage]);
+
+  // Speaking timer: held during examiner speech & grace buffer; starts once active
+  useEffect(() => {
+    if (phase !== "speaking" || speakTimerStage !== "active") return;
     if (simulationMode === "guided") {
       const interval = setInterval(() => {
         setGuidedSpeakElapsed((prev) => prev + 1);
@@ -419,7 +493,7 @@ export function OralSimulator() {
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [phase, simulationMode, finishAndEvaluate]);
+  }, [phase, speakTimerStage, simulationMode, finishAndEvaluate]);
 
   const fetchOralPrompt = useCallback(
     async (task: OralTaskId, onStatus?: (msg: string) => void) => {
@@ -460,12 +534,15 @@ export function OralSimulator() {
   }, [prompt, selectedTask, isLoadingPrompt, triggerPrefetch]);
 
   const handleSelectTask = (task: OralTaskId) => {
+    openingTtsDoneRef.current = null;
     stopMic();
     stopTts();
     prefetchCacheRef.current.clear();
     setSelectedTask(task);
     setPrompt(null);
     setPhase("idle");
+    setSpeakTimerStage("active");
+    setGraceLeft(GRACE_BUFFER_SECONDS);
     setTranscript([]);
     setDraftSpeech("");
     setPrepNotes("");
@@ -478,12 +555,15 @@ export function OralSimulator() {
   };
 
   const handleStartSession = async () => {
+    openingTtsDoneRef.current = null;
     stopMic();
     stopTts();
     setIsLoadingPrompt(true);
     setErrorMsg(null);
     setBusyStatus(null);
     setEvaluation(null);
+    setSpeakTimerStage("active");
+    setGraceLeft(GRACE_BUFFER_SECONDS);
     setTranscript([]);
     setDraftSpeech("");
     setPrepNotes("");
@@ -524,6 +604,9 @@ export function OralSimulator() {
     if (!combined) return;
 
     stopMic();
+    if (speakTimerStage !== "active") {
+      skipToActiveTimer();
+    }
     const cfg = ORAL_TASK_CONFIGS[prompt.task];
     const elapsed =
       simulationMode === "guided"
@@ -786,6 +869,31 @@ export function OralSimulator() {
             <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
               {prompt.debateStatement || prompt.scenario}
             </p>
+
+            {speakTimerStage !== "active" && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/5 px-3 py-2 text-xs dark:bg-indigo-500/10">
+                <span className="flex items-center gap-1.5 font-medium text-indigo-700 dark:text-indigo-300">
+                  {speakTimerStage === "reading_prompt" ? (
+                    <>
+                      <Volume2 className="h-3.5 w-3.5 animate-pulse" />
+                      Lecture de la consigne (chrono en pause)...
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="h-3.5 w-3.5" />
+                      Début dans {graceLeft}s...
+                    </>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={skipToActiveTimer}
+                  className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-indigo-500"
+                >
+                  Commencer maintenant
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Tâche 3 On-Screen Structure Checklist (Guided Practice Mode only) */}
